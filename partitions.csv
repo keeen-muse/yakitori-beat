@@ -1,0 +1,29 @@
+# StickDriver partition table
+#
+# NVS has 84 KB here, against 20 KB in default_8MB.csv, and keeps one page free
+# for compaction. It holds each app's settings and calibration, the thermal
+# plateau, and the WiFi driver's PHY calibration and station config.
+#
+# A full NVS breaks WiFi, and no error names NVS. nvs_set_blob returns
+# NOT_ENOUGH_SPACE for the PHY calibration, esp_wifi_set_mode fails with 0x1105,
+# and softAP is refused.
+#
+# The firmware updates over USB only and has no OTA path, so the table has one
+# app slot.
+#
+# Keep these two offsets fixed, or a reflash erases what they hold:
+#   nvs    stays at 0x9000 and may only grow. NVS treats new pages at the end
+#          as free, so stored settings survive.
+#   spiffs stays at 0x670000 at the same size, so notes survive.
+#
+# The build reads the boot_app0 and app offsets from this file (see
+# get_app_partition_offset and ota_partition_params in the platform's
+# espidf.py), so otadata and app0 can move without an offset hardcoded
+# elsewhere.
+#
+# Name,   Type, SubType, Offset,   Size,     Flags
+nvs,      data, nvs,     0x9000,   0x15000,
+otadata,  data, ota,     0x1E000,  0x2000,
+app0,     app,  ota_0,   0x20000,  0x650000,
+spiffs,   data, spiffs,  0x670000, 0x180000,
+coredump, data, coredump,0x7F0000, 0x10000,

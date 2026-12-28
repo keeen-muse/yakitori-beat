@@ -1,0 +1,5 @@
+.pio
+__pycache__/
+
+# Built images and listening copies: rebuild them with pio run and make_song.mjs
+dist/

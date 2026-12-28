@@ -1,0 +1,290 @@
+#include "ui/Widgets.h"
+
+#include "mathx/Contrast.h"
+#include "mathx/ListWindow.h"
+
+#include <cstdio>
+#include <cstring>
+
+namespace sd::ui {
+
+namespace {
+/// Draws a small filled tag in the status bar that ends at `right`. It moves
+/// `right` to the left of the tag, so the next tag sits beside it.
+void drawChip(Canvas& c, int h, int& right, const char* text, uint16_t bg) {
+    c.setFont(&fonts::Font0);
+    const int tw = c.textWidth(text);
+    c.fillRoundRect(right - tw - 5, 2, tw + 6, h - 4, 2, bg);
+    c.textAt(right - tw - 2, h / 2, text, readableOn(bg, theme::kText, theme::kBg),
+             &fonts::Font0, middle_left);
+    right -= tw + 9;
+}
+}
+
+int drawStatusBar(Canvas& c, const StatusInfo& s) {
+    const int h = theme::kBarH;
+    c.fillRect(0, 0, c.w(), h, theme::kSurface);
+    c.drawFastHLine(0, h, c.w(), s.accent);
+
+    c.textAt(4, h / 2, s.title, theme::kAccent, &fonts::Font0, middle_left);
+
+    int right = c.w() - 3;
+
+    if (s.batteryPct >= 0) {
+        // Draw an 18x8 battery outline with a nub, filled in proportion.
+        const int bw = 18, bh = 8;
+        const int bx = right - bw, by = (h - bh) / 2;
+        const uint16_t col = s.charging      ? theme::kOk
+                             : (s.batteryPct < 15) ? theme::kErr
+                             : (s.batteryPct < 35) ? theme::kWarn
+                                                   : theme::kDim;
+        c.drawRect(bx, by, bw, bh, col);
+        c.drawFastVLine(bx + bw, by + 2, bh - 4, col);
+        const int fill = (bw - 4) * s.batteryPct / 100;
+        if (fill > 0) c.fillRect(bx + 2, by + 2, fill, bh - 4, col);
+        right = bx - 5;
+    }
+
+    // Draw LIB before the app's badge, so it keeps the same place on every
+    // screen.
+    if (s.libraryMode) drawChip(c, h, right, "LIB", theme::kWarn);
+    if (s.badge)       drawChip(c, h, right, s.badge, s.badgeColour);
+
+    return h + 1;
+}
+
+int drawFooter(Canvas& c, const char* hintA, const char* hintB) {
+    if (!hintA && !hintB) return c.h() - 1;
+
+    const int h = theme::kFootH;
+    const int y = c.h() - h;
+    c.drawFastHLine(0, y, c.w(), theme::kLine);
+    if (hintA) c.textAt(4, y + h / 2 + 1, hintA, theme::kDim, &fonts::Font0, middle_left);
+    if (hintB) c.textAt(c.w() - 4, y + h / 2 + 1, hintB, theme::kDim, &fonts::Font0, middle_right);
+    return y - 1;
+}
+
+void drawToast(Canvas& c, const char* msg, uint16_t colour) {
+    c.setFont(&fonts::Font0);
+    const int tw = c.textWidth(msg);
+    const int bw = tw + 16;
+    const int bh = 16;
+    const int x  = (c.w() - bw) / 2;
+    const int y  = c.h() - theme::kFootH - bh - 6;
+    c.fillRoundRect(x, y, bw, bh, 3, colour);
+    c.textAt(c.w() / 2, y + bh / 2, msg, readableOn(colour, theme::kText, theme::kBg),
+             &fonts::Font0, middle_center);
+}
+
+// -----------------------------------------------------------------------------
+void ListMenu::setCount(int n) {
+    _count = n < 0 ? 0 : n;
+    if (_sel >= _count) _sel = _count > 0 ? _count - 1 : 0;
+}
+
+void ListMenu::next() {
+    if (_count > 0) _sel = (_sel + 1) % _count;
+}
+
+void ListMenu::prev() {
+    if (_count > 0) _sel = (_sel + _count - 1) % _count;
+}
+
+void ListMenu::select(int i) {
+    if (_count > 0) _sel = (i % _count + _count) % _count;
+}
+
+ListMenu::Action ListMenu::handle(const InputEvent& ev) {
+    if (ev.click(Btn::B) || (ev.type == EvType::Repeat && ev.btn == Btn::B)) {
+        next();
+        return Action::Moved;
+    }
+    if (ev.longPress(Btn::A)) {
+        prev();
+        return Action::Moved;
+    }
+    return ev.click(Btn::A) ? Action::Opened : Action::None;
+}
+
+void ListMenu::draw(Canvas& c, int top, int bottom, Provider provider, void* ctx,
+                    uint16_t accent, const lgfx::IFont* titleFont) {
+    if (_count == 0 || provider == nullptr) {
+        c.textAt(c.w() / 2, (top + bottom) / 2, "no items", theme::kDim,
+                 &fonts::Font0, middle_center);
+        return;
+    }
+
+    const int visible = (bottom - top) / theme::kRowH;
+    if (visible <= 0) return;
+
+    _top = listWindowTop(_sel, _count, visible, _top);
+
+    for (int row = 0; row < visible && (_top + row) < _count; ++row) {
+        const int idx = _top + row;
+        const int y   = top + row * theme::kRowH;
+
+        MenuItem item;
+        provider(idx, item, ctx);
+        const uint16_t itemAccent = item.accent ? item.accent : accent;
+        const bool     sel        = (idx == _sel);
+
+        if (sel) {
+            c.fillRoundRect(2, y + 1, c.w() - 4, theme::kRowH - 2, 3, theme::kSurface);
+            c.fillRect(2, y + 1, 3, theme::kRowH - 2, itemAccent);
+        }
+        c.textAt(theme::kRowPad, y + (item.subtitle ? theme::kRowTitleY : theme::kRowH / 2),
+                 item.title, sel ? theme::kText : theme::kDim, titleFont, middle_left);
+        if (item.subtitle) {
+            c.textAt(theme::kRowPad, y + theme::kRowSubtitleY, item.subtitle,
+                     sel ? theme::kDim : theme::kFaint, &fonts::Font0, middle_left);
+        }
+    }
+
+    // Draw a scroll indicator when the list is longer than the view.
+    if (_count > visible) {
+        const int trackH = bottom - top - 4;
+        const int barH   = trackH * visible / _count;
+        const int barY   = top + 2 + trackH * _top / _count;
+        c.fillRect(c.w() - 3, top + 2, 1, trackH, theme::kLine);
+        c.fillRect(c.w() - 4, barY, 3, barH < 6 ? 6 : barH, accent);
+    }
+}
+
+// -----------------------------------------------------------------------------
+namespace {
+/// Moves `n` back until it no longer falls inside a UTF-8 sequence.
+int wholeChars(const char* s, int n) {
+    while (n > 0 && (static_cast<unsigned char>(s[n]) & 0xC0) == 0x80) --n;
+    return n;
+}
+}  // namespace
+
+int drawWrapped(Canvas& c, int x, int y, int w, int maxY, int lineH,
+                const char* text, uint16_t colour, const lgfx::IFont* font,
+                const char** stoppedAt) {
+    if (stoppedAt) *stoppedAt = text;
+    if (!text || !*text) return y;
+    c.setFont(font);
+
+    char line[96];
+    char cand[96];
+    int  len = 0;
+    line[0] = '\0';
+
+    const char* p = text;
+    // Start of the text held in `line`. Text before it is drawn and text from
+    // it is not, so a caller resumes the next page from here.
+    const char* lineStart = text;
+
+    while (true) {
+        // Skip spaces only. Newlines are line breaks, and the branch below
+        // handles them.
+        while (*p == ' ') ++p;
+
+        if (*p == '\n') {
+            if (y + lineH > maxY) {
+                if (stoppedAt) *stoppedAt = lineStart;
+                return y + lineH;
+            }
+            // Draw and advance even when the line is empty, so a blank line
+            // between paragraphs keeps its space.
+            c.textAt(x, y, line, colour, font, top_left);
+            y += lineH;
+            len     = 0;
+            line[0] = '\0';
+            ++p;
+            lineStart = p;
+            continue;
+        }
+        if (!*p) break;
+
+        const char* word = p;
+        while (*p && *p != ' ' && *p != '\n') ++p;
+        int wlen = static_cast<int>(p - word);
+        if (wlen > static_cast<int>(sizeof(line)) - 1) {
+            wlen = sizeof(line) - 1;
+            wlen = wholeChars(word, wlen);
+        }
+
+        // Flush when the line buffer is full. On a 240 px panel that takes 96
+        // characters and does not happen today. Keep the flush before the
+        // separator is chosen, or the new line starts with a space.
+        if (len + 1 + wlen >= static_cast<int>(sizeof(cand))) {
+            if (y + lineH > maxY) {
+                if (stoppedAt) *stoppedAt = lineStart;
+                return y + lineH;
+            }
+            c.textAt(x, y, line, colour, font, top_left);
+            y += lineH;
+            len = 0;
+        }
+        if (len == 0) lineStart = word;
+
+        // Break a word wider than the whole line, such as a pasted URL, where
+        // it stops fitting. Draw the first part at once as its own line. The
+        // remainder becomes the next word, and keeping the first part in the
+        // buffer would put a space inside the word when the two join.
+        if (len == 0) {
+            std::memcpy(cand, word, static_cast<size_t>(wlen));
+            cand[wlen] = '\0';
+            if (c.textWidth(cand) > w) {
+                int fit = wlen - 1;
+                while (fit > 1) {
+                    cand[fit] = '\0';
+                    if (c.textWidth(cand) <= w) break;
+                    --fit;
+                }
+                // Break between characters only. Splitting a multi-byte
+                // character such as g-breve leaves bytes the font cannot draw
+                // on both lines.
+                fit = wholeChars(word, fit);
+                if (fit < 1) fit = 1;
+                cand[fit] = '\0';
+                if (y + lineH > maxY) {
+                    if (stoppedAt) *stoppedAt = lineStart;
+                    return y + lineH;
+                }
+                c.textAt(x, y, cand, colour, font, top_left);
+                y += lineH;
+                p         = word + fit;
+                lineStart = p;
+                continue;
+            }
+        }
+
+        const int sep = (len > 0) ? 1 : 0;
+        std::memcpy(cand, line, static_cast<size_t>(len));
+        if (sep) cand[len] = ' ';
+        std::memcpy(cand + len + sep, word, static_cast<size_t>(wlen));
+        cand[len + sep + wlen] = '\0';
+
+        if (len > 0 && c.textWidth(cand) > w) {
+            if (y + lineH > maxY) {
+                if (stoppedAt) *stoppedAt = lineStart;
+                return y + lineH;
+            }
+            c.textAt(x, y, line, colour, font, top_left);
+            y += lineH;
+            std::memcpy(line, word, static_cast<size_t>(wlen));
+            line[wlen] = '\0';
+            len        = wlen;
+            lineStart  = word;
+        } else {
+            len = len + sep + wlen;
+            std::memcpy(line, cand, static_cast<size_t>(len) + 1);
+        }
+    }
+
+    if (len > 0) {
+        if (y + lineH > maxY) {
+            if (stoppedAt) *stoppedAt = lineStart;
+            return y + lineH;
+        }
+        c.textAt(x, y, line, colour, font, top_left);
+        y += lineH;
+    }
+    if (stoppedAt) *stoppedAt = p;
+    return y;
+}
+
+}  // namespace sd::ui
