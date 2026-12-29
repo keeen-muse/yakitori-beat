@@ -12,7 +12,10 @@ const FIRST = 1, STAGE = 10, MAIN = 12;   // bars
 let seed = 7; const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x40000000) - 1;
 const hz = (m) => 440 * 2 ** ((m - 69) / 12);
 let song = new Float64Array(N);
-const add = (out, at, len, f) => { const s = Math.round(at); for (let i = 0; i < len * SR && s + i < out.length; i++) out[s + i] += f(i / SR, i); };
+// The lessons have no music, only the cues and the hit that closes them (TAIKO keeps its
+// band: it carries the beat into the answer). What starts before `quiet` is worked out but not heard. Set it once the cues are in; finish(song) clears it.
+let quiet = 0;
+const add = (out, at, len, f) => { const s = Math.round(at); for (let i = 0; i < len * SR && s + i < out.length; i++) { const v = f(i / SR, i); if (out !== song || s >= quiet) out[s + i] += v; } };
 
 // -- instruments ------------------------------------------------------------
 function pluck(out, at, m, amp, dec = 0.35, bright = 0.5) {     // string (Karplus-Strong)
@@ -46,8 +49,8 @@ function cue(type, bar, list = notes) {
   }
   for (let k = calls; k < 4; k++) list.push({ cue: b, hit: b + k, type });
 }
-cue("N", 1, demos); for (const b of [2, 3, 4, 5]) cue("N", b);
-cue("W", 6, demos); for (const b of [7, 8]) cue("W", b);
+for (const b of [1, 2, 3, 4, 5]) cue("N", b);   // no demo: the game stops at the first of each and shows when
+for (const b of [6, 7, 8]) cue("W", b);
 const PRACTICE = notes.length;
 const FORM = "NNNNWNNWNWNWNNWW";
 [...FORM].forEach((t, i) => cue(t, MAIN + i));
@@ -55,6 +58,7 @@ const FORM = "NNNNWNNWNWNWNNWW";
 // -- band -------------------------------------------------------------------
 const at = (bar, beat) => (bar * 4 + beat) * BEAT;
 for (let b = 0; b < 4; b++) { rim(at(0, b), 0.6); if (b === 3) taiko(at(0, 3.5), 0.5); }
+quiet = at(STAGE - 1, 0);
 const roots = { D: 50, G: 55, A: 57, B: 47, E: 52 };
 const chords = { D: [62, 66, 69], G: [62, 67, 71], A: [61, 64, 69], B: [62, 66, 71], E: [64, 67, 71] };
 const prog = "D D G D A D G A D D A D B G A D B E A G A D B G A D A D".split(" ");
@@ -95,7 +99,8 @@ P(MAIN - 1, [[0, 69, .5], [.5, 71, .5], [1, 74, .5], [1.5, 76, .5], [2, 78, .5],
 { const b = MAIN + 16; P(b, [[0, 74, .5], [.5, 78, .5], [1, 81, .7]], 0.36); for (const m of [50, 62, 66, 69, 74, 78]) pluck(song, at(b, 2), m, 0.24, 0.9, 0.5); taiko(at(b, 2), 0.6); clap(at(b, 2), 0.3); for (const m of [62, 69, 74]) pluck(song, at(b, 3), m, 0.2, 0.7, 0.5); taiko(at(b, 3), 0.5); }
 
 // -- mix --------------------------------------------------------------------
-function finish(x, peak) {   // cut what a 1 W speaker cannot play, then limit softly
+function finish(x, peak) {
+  if (x === song) quiet = 0;   // cut what a 1 W speaker cannot play, then limit softly
   let lp = 0; const k = 1 - Math.exp((-2 * Math.PI * 110) / SR);
   for (let i = 0; i < x.length; i++) { lp += k * (x[i] - lp); x[i] = Math.tanh((x[i] - lp) * 1.25); }
   let m = 0; for (const v of x) m = Math.max(m, Math.abs(v));
@@ -162,7 +167,7 @@ const tracks = [{ id: "Yakitori", title: "やきとり", beatUs: 500000, bars: B
     else for (let k = 0; k < 2; k++) { say(k, WORD.choi, 91); wood((b + k + 0.14) * BEAT, 95, 0.45); }
     list.push({ cue: b, hit: b + on, type }, { cue: b, hit: b + off, type, up: true });
   };
-  cue("L", 1, demos); cue("L", 3); cue("L", 5); cue("S", 7, demos); cue("S", 8); cue("S", 9);
+  cue("L", 1); cue("L", 3); cue("L", 5); cue("S", 7); cue("S", 8); cue("S", 9);
   const practice = notes.length, form = [];
   let bar = MAIN;
   for (const t of "LLSSLSSLSSL") { form.push([t, bar]); cue(t, bar); bar += t === "L" ? 2 : 1; }
@@ -172,6 +177,7 @@ const tracks = [{ id: "Yakitori", title: "やきとり", beatUs: 500000, bars: B
   const roots = { G: 55, E: 52, C: 48, D: 50, A: 57 };
   const chords = { G: [62, 67, 71], E: [64, 67, 71], C: [64, 67, 72], D: [62, 66, 69], A: [61, 64, 69] };
   for (let b = 0; b < 4; b++) rim(at(0, b), 0.6);
+  quiet = at(STAGE - 1, 0);
   "G G C G D G C D G G C D G E C D G C A D G C E A D D C D G".split(" ").forEach((c, i) => {
     const bar = i + 1, r = roots[c], full = bar >= STAGE;
     taiko(at(bar, 0), 0.55); if (bar === MAIN + 16) return;
@@ -342,7 +348,8 @@ const tracks = [{ id: "Yakitori", title: "やきとり", beatUs: 500000, bars: B
   const graded = (b, kind, cue) => notes.push({ cue: unit(cue * 4), hit: unit(b * 4 + 3), type: kind === "F" ? "P" : "Q" });
   const guide = (b) => { bar(b, "F", b % 2 ? "G" : "D"); clinked.push(at(b, 3)); demos.push({ cue: unit(b * 4) - 1, hit: unit(b * 4 + 3), type: "G" }); };
   const jan = (b, amp) => { for (const m of [50, 57, 62, 66, 69, 74]) pluck(song, at(b, 0), m, amp, 0.6, 0.5); thud(song, at(b, 0), 0.5, 90); };
-  guide(0); guide(1);
+  quiet = at(STAGE - 1, 0);   // the claps are mixed in later
+  for (const b of [0, 1]) { bar(b, "F", b % 2 ? "G" : "D"); notes.push({ cue: unit(b * 4) - 1, hit: unit(b * 4 + 3), type: "P" }); }
   [..."FLTR"].forEach((k, i) => { bar(2 + i, k, "DGAD"[i]); graded(2 + i, k, 1); });
   jan(6, 0.2);
   const practice = notes.length;

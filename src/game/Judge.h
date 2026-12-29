@@ -80,7 +80,28 @@ constexpr int32_t spreadOf(const Follow& f) {
 constexpr int32_t endUs(const Track& k) { return k.notes[k.n - 1].hitUs + k.outroUs; }   // the closing bar plays under the result
 constexpr int32_t lessonEndUs(const Track& k) { return k.notes[k.practice - 1].hitUs + 1100000; }
 
+/// The first time through a lesson the song stops at these notes and waits for the
+/// button: the first of each cue, both of its moments. Kanpai has one cue, so one
+/// clink. The drums never stop, their stick already shows when.
+constexpr bool stopsAt(const Track& k, int i) {
+    if (i >= k.practice || gameOf(k.notes[i]) == kGameTaiko) return false;
+    if (gameOf(k.notes[i]) == kGameKanpai) return i == 0;
+    for (int j = 0; j < i; ++j) if (k.notes[j].type == k.notes[i].type && k.notes[j].cueUs != k.notes[i].cueUs) return false;
+    return true;
+}
+/// The song stops just before any press that would count, so a good one is never
+/// taken for an early one. It goes on from the note itself.
+constexpr int32_t stopFromUs(const Note& n, int32_t offset) {
+    return n.hitUs - ruleOf(n.up).good + (offset < -100000 ? -100000 : offset < 0 ? offset : 0);
+}
+
 namespace judge_check {
+constexpr uint32_t stops(const Track& k) {
+    uint32_t bits = 0;
+    for (int i = 0; i < k.n && i < 32; ++i) if (stopsAt(k, i)) bits |= 1u << i;
+    return bits;
+}
+static_assert(stops(kYakitori) == 0b1100001 && stops(kBeer) == 0b11000011 && stops(kTaiko) == 0 && stops(kKanpai) == 0b1 && stops(kRemix) == 0);
 constexpr bool trackOk(const Track& k) {
     if (k.n > kMaxNotes) return false;
     for (int i = 0; i < k.n; ++i) {

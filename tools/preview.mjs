@@ -24,13 +24,17 @@ const c = {
   drawWideLine: (a, b, d, e, r, f) => p(`<path d="M${R(a)} ${R(b)}L${R(d)} ${R(e)}" stroke="${f}" stroke-width="${2 * r}" stroke-linecap="round"/>`),
   textAt: (x, y, s, f, size, d) => p(`<text x="${R(x)}" y="${R(y)}" fill="${f}" font-size="${size}" dominant-baseline="central" text-anchor="${d}">${s}</text>`),
 };
-const draw = new Function("rgb", "middle_center", "middle_left", "middle_right", src + "\nreturn { drawYakitori, drawBeer, drawTune, drawTaiko, drawMenuPage, drawKanpai, drawFestival, drawDrink };")((r, g, b) => `rgb(${R(r)},${R(g)},${R(b)})`, "middle", "start", "end");
+const draw = new Function("rgb", "middle_center", "middle_left", "middle_right", src + "\nreturn { drawYakitori, drawBeer, drawTune, drawTaiko, drawMenuPage, drawKanpai, drawFestival, drawDrink, drawStop };")((r, g, b) => `rgb(${R(r)},${R(g)},${R(b)})`, "middle", "start", "end");
 const base = { beat: 0.1, phrase: 0.1, itemX: 88, grade: 0, gradeAge: 9, word: 0, wordAge: 9, lesson: 0, kind: 1, banner: false, progress: 0.5, flip: -1, cook: 0, level: 0, pouring: false, taps: 0, mine: false, heard: 0, hitOk: 0, hitBad: 0, slot: -1, away: 0, awayAge: 0, mood: 0, moodAge: 9, open: false, listen: 0, shout: 0, party: false, drink: -1, sweep: -9, page: 0, age: 9, volume: 3, best: "", note: "", noted: false };
 const Y = "drawYakitori", B = "drawBeer", T = "drawTune";
 const K = "drawTaiko";
 const M = "drawMenuPage";
 const O = "drawKanpai";
 const shots = [
+  ["stop: yakitori 1", Y, { lesson: 2, phrase: 3, stop: [1, 64, 0.1] }], ["stop: yakitori 2, second", Y, { lesson: 2, kind: 2, phrase: 3, cook: 1, stop: [1, 64, 0.6] }],
+  ["stop: large, press", B, { lesson: 2, phrase: 3, stop: [2, 116, 0.1] }], ["stop: large, let go", B, { lesson: 2, phrase: 7, level: 1, pouring: true, stop: [3, 116, 0.1] }],
+  ["stop: large, too soon", B, { lesson: 2, phrase: 4.4, level: 0.35, pouring: true, stop: [4, 116, 0.1] }], ["stop: small, press", B, { lesson: 2, kind: 2, phrase: 2, stop: [2, 116, 0.1] }],
+  ["stop: small, let go", B, { lesson: 2, kind: 2, phrase: 3, level: 1, pouring: true, stop: [3, 116, 0.1] }], ["stop: kanpai", O, { lesson: 2, listen: 4, beat: 3, stop: [1, 64, 0.1] }],
   ["remix, the party", B, { shout: 1, party: true, beat: 1.3 }], ["remix, the last toast", O, { shout: 2, party: true }],
   ["drink 1", "drawDrink", { drink: 1 }], ["drink 4.4", "drawDrink", { drink: 4.4 }], ["drink 6.5", "drawDrink", { drink: 6.5 }], ["drink 7.3", "drawDrink", { drink: 7.3 }], ["drink 10", "drawDrink", { drink: 10 }],
   ["kanpai lesson, clap 2", O, { lesson: 2, open: true, listen: 2, beat: 1.05 }], ["kanpai lesson, clink shown", O, { lesson: 2, open: true, listen: 4, beat: 3.05 }],
@@ -50,4 +54,4 @@ const shots = [
   ["beer perfect", B, { grade: 1, gradeAge: 0.1, level: 1 }], ["beer over", B, { grade: 5, gradeAge: 0.2, level: 1.15 }],
   ["small, lesson", B, { lesson: 2, kind: 2, word: 6, wordAge: 0.05, phrase: 1.1 }], ["small, early", B, { kind: 2, grade: 3, gradeAge: 0.2, level: 0.5 }],
 ];
-console.log(`<body style="margin:8px;background:#888;font:14px sans-serif">` + shots.map(([n, f, o]) => { out = []; draw[f](c, { ...base, ...o }); if (o.shout || o.party) draw.drawFestival(c, { ...base, ...o }); return `<div style="display:inline-block;margin:4px"><div>${n}</div><svg width="480" height="270" viewBox="0 0 240 135" font-family="MS Gothic" style="overflow:hidden">${out.join("")}</svg></div>`; }).join(""));
+console.log(`<body style="margin:8px;background:#888;font:14px sans-serif">` + shots.map(([n, f, o]) => { out = []; draw[f](c, { ...base, ...o }); if (o.shout || o.party) draw.drawFestival(c, { ...base, ...o }); if (o.stop) draw.drawStop(c, ...o.stop); return `<div style="display:inline-block;margin:4px"><div>${n}</div><svg width="480" height="270" viewBox="0 0 240 135" font-family="MS Gothic" style="overflow:hidden">${out.join("")}</svg></div>`; }).join(""));

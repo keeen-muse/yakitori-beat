@@ -11,7 +11,10 @@
 //  The judge task reads the button, grades it and starts the sound without
 //  waiting for drawing. Everything it shares with the app is under _lock.
 //
-//  Song position = esp_timer time - _anchor. The constant delay from there to
+//  The first time through a lesson the song stops at the first notes until the
+//  button is right (Run::stop); "once more" and the main part never stop.
+//
+//  Song position = esp_timer time - Run::anchor. The constant delay from there to
 //  audible sound, and the player's own habit, are measured by the beat check
 //  after power-on, then followed as the median of the last 8 events.
 // -----------------------------------------------------------------------------
@@ -77,6 +80,9 @@ constexpr AppInfo kInfo{
     .fullscreen = true,
 };
 
+/// Why the song stands still: waiting for a press, for a let-go, or for the button to be held again.
+enum Stop : uint8_t { kNoStop, kStopPress, kStopRelease, kStopHold };
+
 /// Everything the judge task changes while a song runs.
 struct Run {
     bool    on = false, over = false;
@@ -91,6 +97,11 @@ struct Run {
     int32_t freeAt = -10000000; // kanpai: a clink before the graded part
     int     last = -1;          // last note graded
     int32_t lastAt = 0;         // song time of that
+    int64_t anchor = 0;         // esp_timer time of the song's start; moves on after a stop
+    bool    guide = false;      // the first time through the lesson: stop at stopsAt()
+    Stop    stop = kNoStop;     // the song stands still at stopUs until the player answers
+    int     stopNote = 0;
+    int32_t stopUs = 0;
 };
 
 class GameApp : public App {
@@ -142,7 +153,7 @@ public:
                 else if (a) choose();
                 break;
             case View::Play:
-                if (a && _seen.stage && _game == kGameRemix && esp_timer_get_time() - _anchor > endUs(track()) - 7 * track().beatUs) finish();   // only once the cook has said good night
+                if (a && _seen.stage && _game == kGameRemix && esp_timer_get_time() - _seen.anchor > endUs(track()) - 7 * track().beatUs) finish();   // only once the cook has said good night
                 else if (back || (b && _game == kBeatCheck)) { halt(); show(View::Menu); }
                 break;
             case View::Ready:
@@ -168,7 +179,7 @@ public:
             else if (_seen.stage) finish();
             else { stopJudge(); show(View::Ready); }
         } else if (_view == View::Result) {
-            if (_unsaved && esp_timer_get_time() - _anchor > endUs(track()) + 3500000) save();
+            if (_unsaved && esp_timer_get_time() - _seen.anchor > endUs(track()) + 3500000) save();
             if (millis() - _printedAt > 5000) print();   // repeated, so a PC connected late still gets it
         }
     }
@@ -223,12 +234,13 @@ private:
         return ok;
     }
     void begin(int g) {
-        if (load(g)) play(g == kGameRemix);   // the remix has no lesson
+        if (load(g)) play(g == kGameRemix, true);   // the remix has no lesson
         else _ok = false;
     }
 
     /// Both parts share the song's time line; the main part just starts later in it.
-    void play(bool stage) {
+    /// guide: stop at the first notes and show when to press.
+    void play(bool stage, bool guide = false) {
         const Track& k = track();
         xSemaphoreTake(_lock, portMAX_DELAY);
         for (int i = stage ? k.practice : 0; i < kMaxNotes; ++i) {
@@ -236,6 +248,8 @@ private:
             _run.at[i] = _run.dev[i] = _run.used[i] = 0;
         }
         _run.stage  = stage;
+        _run.guide  = guide && !stage;
+        _run.stop   = kNoStop;
         _run.over   = false;
         _run.held   = _run.beat = -1;
         _run.whiffs = 0;
@@ -244,14 +258,16 @@ private:
         if (_game == kBeatCheck) { _before = _run.follow[0]; _run.follow[0].n = 0; }
         TapSampler::clear();
         const size_t from = stage ? static_cast<size_t>(static_cast<int64_t>(k.stageUs) * kRate / 1000000) : 0;
-        const size_t to   = stage || _game == kBeatCheck ? k.samples : static_cast<size_t>(static_cast<int64_t>(k.stageUs) * kRate / 1000000);
+        const size_t to   = stage || _game == kBeatCheck ? k.samples : lessonSamples(k);
         const bool   ok   = M5.Speaker.playRaw(_song + from, to - from, kRate, false, _game == kBeatCheck ? ~0u : 1, kSongCh, true);   // the beat repeats
-        _anchor = esp_timer_get_time() - (stage ? k.stageUs : 0);
+        _run.anchor = esp_timer_get_time() - (stage ? k.stageUs : 0);
         _run.on = ok;
         _seen   = _run;
         xSemaphoreGive(_lock);
         if (ok) show(View::Play);
     }
+
+    static size_t lessonSamples(const Track& k) { return static_cast<size_t>(static_cast<int64_t>(k.stageUs) * kRate / 1000000); }
 
     void stopJudge() {
         xSemaphoreTake(_lock, portMAX_DELAY);
@@ -352,20 +368,66 @@ private:
             TapPress p;
             while (TapSampler::next(p)) {
                 if (p.btn != 'A') continue;
-                const int32_t t = static_cast<int32_t>(p.us - _anchor);
+                if (_run.stop != kNoStop) { answer(p.up); continue; }
+                const int32_t t = static_cast<int32_t>(p.us - _run.anchor);
                 if (_game == kBeatCheck) { if (!p.up) checkTap(t); }
                 else if (p.up) release(t);
                 else press(t);
             }
-            const int32_t now = static_cast<int32_t>(esp_timer_get_time() - _anchor);
+            const int32_t now = static_cast<int32_t>(esp_timer_get_time() - _run.anchor);
             if (_game == kBeatCheck) {
                 _run.over = _run.last == kTuneTaps - 1 && now - _run.lastAt > 700000;   // let "OK" be seen
-            } else {
+            } else if (!stopping(now)) {
                 misses(now);
                 _run.over = now >= (_run.stage ? endUs(k) : lessonEndUs(k));
             }
         }
         xSemaphoreGive(_lock);
+    }
+
+    // -- the stops of the first lesson --
+    void halt(Stop why, int i, int32_t at) {
+        services().audio().stopChannel(kSongCh);
+        services().audio().stopChannel(kPourCh);
+        _run.stop     = why;
+        _run.stopNote = i;
+        _run.stopUs   = at;
+    }
+
+    /// Stops the song when the next note to learn is due. True while it stands still.
+    bool stopping(int32_t now) {
+        if (_run.stop != kNoStop) return true;
+        if (!_run.guide) return false;
+        const Track& k = track();
+        for (int i = 0; i < k.practice; ++i) {
+            if (_run.grade[i] != kNone || !stopsAt(k, i)) continue;
+            const Note& n = k.notes[i];
+            if (now < stopFromUs(n, _run.follow[n.up].offset)) return false;
+            halt(n.up ? kStopRelease : kStopPress, i, n.hitUs);
+            return true;
+        }
+        return false;
+    }
+
+    /// The button while the song stands still. The right move sets it going again.
+    void answer(bool up) {
+        if (up != (_run.stop == kStopRelease)) return;
+        const Track&  k   = track();
+        const Stop    was = _run.stop;
+        const int     i   = _run.stopNote;
+        const int32_t at  = _run.stopUs;
+        const size_t  from = static_cast<size_t>(static_cast<int64_t>(at) * kRate / 1000000);
+        M5.Speaker.playRaw(_song + from, lessonSamples(k) - from, kRate, false, 1, kSongCh, true);
+        _run.anchor = esp_timer_get_time() - at;
+        _run.stop   = kNoStop;
+        if (was == kStopHold) {   // back to pouring, from where it was
+            _run.held = i;
+            pour(i, at);
+            return;
+        }
+        grade(i, kPerfect, at);   // the song stood exactly on the note; it teaches the offset nothing
+        if (up) { _run.held = -1; sound(CLIP(ting), kHitCh); }
+        else struck(i);
     }
 
     /// Notes whose window has closed.
@@ -405,7 +467,8 @@ private:
     }
 
     void press(int32_t t) {
-        const int i = findNote(track(), t, _run.follow[0].offset, _run.grade, kWindowUs);
+        int i = findNote(track(), t, _run.follow[0].offset, _run.grade, kWindowUs);
+        if (i >= 0 && _run.guide && stopsAt(track(), i)) i = -1;   // too soon: the song has yet to stop for it
         if (i < 0 && _game == kGameKanpai && joining(t)) {
             _run.freeAt = t;
             sound(CLIP(kochi), kHitCh);
@@ -418,16 +481,18 @@ private:
             return;
         }
         judge(i, t);
+        struck(i);
+    }
+
+    /// The sound of a press that belongs to a note.
+    void struck(int i) {
         const Grade  g    = _run.grade[i];
         const GameId game = gameOf(track().notes[i]);
         if (game == kGameKanpai) {
             sound(g == kPerfect ? CLIP(kachin) : g == kGood ? CLIP(kochi) : CLIP(near), kHitCh);
         } else if (game == kGameBeer) {
             _run.held = i + 1;
-            // The pour rises in pitch and tops out on the beat to let go; a small glass uses its end.
-            const uint32_t len  = static_cast<uint32_t>(static_cast<int64_t>(track().notes[i + 1].hitUs - track().notes[i].hitUs) * kRate / 1000000);
-            const uint32_t skip = len < kPourFull ? kPourFull - len : 0;
-            sound({_pour + skip, kPourSamples - skip}, kPourCh);
+            pour(i + 1, _run.at[i]);
             sound(g <= kGood ? CLIP(tap) : CLIP(near), kHitCh);
         } else if (game == kGameTaiko) {
             sound(g == kPerfect ? CLIP(dokan) : g == kGood ? CLIP(don) : CLIP(near), kHitCh);
@@ -436,10 +501,23 @@ private:
         }
     }
 
+    /// The pour rises in pitch and tops out on the beat to let go; a small glass uses its end.
+    /// up: the let-go note. t: now, later than the press when the pour goes on after a stop.
+    void pour(int up, int32_t t) {
+        const uint32_t len  = static_cast<uint32_t>(static_cast<int64_t>(track().notes[up].hitUs - track().notes[up - 1].hitUs) * kRate / 1000000);
+        const uint32_t done = static_cast<uint32_t>(static_cast<int64_t>(t - _run.at[up - 1]) * kRate / 1000000);
+        const uint32_t skip = (len < kPourFull ? kPourFull - len : 0) + done;
+        if (skip < kPourSamples) sound({_pour + skip, kPourSamples - skip}, kPourCh);
+    }
+
     void release(int32_t t) {
         const int i = _run.held;
         if (i < 0) return;
         _run.held = -1;
+        if (_run.guide && stopsAt(track(), i)) {   // let go too soon: wait there until it is held again
+            halt(kStopHold, i, t > _run.at[i - 1] ? t : _run.at[i - 1]);
+            return;
+        }
         services().audio().stopChannel(kPourCh);
         judge(i, t);
         const Grade g = _run.grade[i];
@@ -506,12 +584,12 @@ private:
 
     void drawPlay(ui::Canvas& c) {
         const Track&  k = track();
-        const int32_t t = static_cast<int32_t>(esp_timer_get_time() - _anchor);
+        const int32_t t = _seen.stop != kNoStop ? _seen.stopUs : static_cast<int32_t>(esp_timer_get_time() - _seen.anchor);
         SceneState s;
         s.beat = static_cast<float>(t) / k.beatUs;
         if (_seen.last >= 0) {
             s.grade    = _seen.grade[_seen.last];
-            s.gradeAge = (t > _seen.lastAt ? t - _seen.lastAt : 0) / 1e6f;
+            s.gradeAge = _seen.stop != kNoStop ? 9 : (t > _seen.lastAt ? t - _seen.lastAt : 0) / 1e6f;   // an old verdict must not stand there too
         }
         if (_game == kBeatCheck) {
             for (int i = 0; i <= _seen.last; ++i) s.taps |= 1 << i;
@@ -526,7 +604,7 @@ private:
             drawGame(c, s, _game);
             return;
         }
-        if (_game == kGameKanpai) { kanpaiState(s, k, t); drawKanpai(c, s); return; }
+        if (_game == kGameKanpai) { kanpaiState(s, k, t); drawKanpai(c, s); drawWait(c); return; }
         int cur = -1, demo = -1;   // the latest one of each whose item has come in
         for (int i = 0; i < k.n && k.notes[i].cueUs - 200000 <= t; ++i) cur = i;
         for (int i = 0; i < k.nDemos && k.demos[i].cueUs - 200000 <= t; ++i) demo = i;
@@ -572,6 +650,14 @@ private:
         }
         drawGame(c, s, game);
         if (remix) drawFestival(c, s);
+        drawWait(c);
+    }
+
+    /// The song stands still: say what the button should do.
+    void drawWait(ui::Canvas& c) const {
+        if (_seen.stop == kNoStop) return;
+        drawStop(c, _seen.stop == kStopPress && _game == kGameBeer ? 2 : _seen.stop == kStopPress ? 1 : _seen.stop == kStopRelease ? 3 : 4,
+                 _game == kGameBeer ? 116 : 64, (millis() % 1000) / 1000.0f);
     }
 
     void kanpaiState(SceneState& s, const Track& k, int32_t t) const {
@@ -671,7 +757,6 @@ private:
     TaskHandle_t      _task = nullptr;
     Run      _run, _seen;
     Follow   _before;           // timing before the beat check
-    int64_t  _anchor = 0;
     int32_t  _best[kGames] = {-1, -1, -1, -1, -1};
     int      _game = kBeatCheck, _cursor = 0;
     int      _perfect = 0, _good = 0, _bad = 0, _score = 0;

@@ -200,6 +200,18 @@ inline void drawLesson(ui::Canvas& c, const SceneState& s, int beats, int on, in
     c.textAt(236, 127, how, rgb(255, 255, 250), &ja::f12, middle_right);
 }
 
+// The song stands still at the moment to act. what: 1 press, 2 press and keep it
+// down, 3 let go, 4 let go too soon. blink: 0..1, runs on while the song waits.
+inline void drawStop(ui::Canvas& c, int what, float x, float blink) {
+    uint16_t edge = blink < 0.5f ? rgb(255, 214, 80) : rgb(200, 40, 35);
+    c.fillRoundRect(x - 54, 31, 108, 52, 8, edge);
+    c.fillRoundRect(x - 50, 35, 100, 44, 5, rgb(40, 26, 18));
+    c.textAt(x, 48, what == 4 ? "まだ！" : "いま！", rgb(255, 214, 80), &ja::f24, middle_center);
+    c.textAt(x, 69, what == 1 ? "Aを押す" : what == 2 ? "押したまま" : what == 3 ? "Aを離す" : "離すのは後で", rgb(255, 255, 250), &ja::f16, middle_center);
+    c.fillRect(0, 117, 240, 18, rgb(200, 40, 35));
+    c.textAt(120, 126, what == 1 ? "Aボタンを押すと、つづきます" : what == 2 ? "Aを押したまま、はなさない" : what == 3 ? "Aボタンを離すと、つづきます" : "もう一度、Aを押したままに", rgb(255, 255, 250), &ja::f16, middle_center);
+}
+
 inline void drawBanner(ui::Canvas& c, const SceneState& s) {
     if (!s.banner) return;
     c.fillRect(0, 44, 240, 40, rgb(200, 40, 35));
